@@ -2,9 +2,6 @@ name: Semantic Release
 
 on:
   workflow_call:
-    secrets:
-      github_token:
-        required: true
 
 permissions:
   contents: write
