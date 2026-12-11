@@ -26,22 +26,27 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Checkout source repository
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
+      # 2. Setup Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
 
+      # 3. Install semantic-release dependencies
       - name: Install dependencies
         run: npm ci
 
-      - name: Read target framework from csproj
+      # 4. Read application metadata from csproj
+      - name: Read application metadata from csproj
         id: framework
+        shell: bash
         env:
           PROJECT_PATH: ${{ inputs.project_path }}
         run: |
@@ -50,84 +55,90 @@ jobs:
           import re
           import xml.etree.ElementTree as ET
 
-          root = ET.parse(os.environ["PROJECT_PATH"]).getroot()
+          project_path = os.environ["PROJECT_PATH"]
+
+          if not os.path.isfile(project_path):
+              raise SystemExit(f"Project file not found: {project_path}")
+
+          root = ET.parse(project_path).getroot()
           frameworks = []
 
           for element in root.iter():
               name = element.tag.split("}")[-1]
 
-              if name == "TargetFramework":
+              if name == "TargetFramework" and element.text:
                   frameworks.append(element.text.strip())
 
-              elif name == "TargetFrameworks":
+              elif name == "TargetFrameworks" and element.text:
                   frameworks.extend(
-                      x.strip() for x in element.text.split(";")
+                      x.strip()
+                      for x in element.text.split(";")
+                      if x.strip()
                   )
 
           if not frameworks:
               raise SystemExit("TargetFramework not found in csproj.")
 
           framework = frameworks[0]
+
           match = re.match(r"^net(\d+)\.(\d+)", framework)
 
           if not match:
-              raise SystemExit(f"Unsupported target framework: {framework}")
+              raise SystemExit(
+                  f"Unsupported target framework: {framework}"
+              )
 
           sdk = f"{match.group(1)}.{match.group(2)}.x"
 
+          app_name = os.path.splitext(
+              os.path.basename(project_path)
+          )[0]
+
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"app-name={app_name}\n")
               output.write(f"target-framework={framework}\n")
               output.write(f"sdk-version={sdk}\n")
 
+          print(f"Application: {app_name}")
           print(f"Target framework: {framework}")
-          print(f"SDK version: {sdk}")
+          print(f"SDK selection: {sdk}")
           PY
 
-      
-      - name: Generate release metadata
-        id: metadata
-        env:
-          PROJECT_PATH: ${{ inputs.project_path }}
-          TARGET_FRAMEWORK: ${{ steps.framework.outputs.target-framework }}
-          SDK_VERSION: ${{ steps.framework.outputs.sdk-version }}
-        run: |
-          APP_NAME=$(basename "$PROJECT_PATH" .csproj)
-
-          {
-            echo "APP_NAME=$APP_NAME"
-            echo "TARGET_FRAMEWORK=$TARGET_FRAMEWORK"
-            echo "SDK_VERSION=$SDK_VERSION"
-          } >> "$GITHUB_ENV"
-
-
+      # 5. Install matching .NET SDK
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: ${{ steps.framework.outputs.sdk-version }}
-      
+
+      # 6. Capture actual installed SDK version
       - name: Get installed .NET SDK version
         id: sdk
         shell: bash
         run: |
           SDK_VERSION=$(dotnet --version)
+
           echo "version=$SDK_VERSION" >> "$GITHUB_OUTPUT"
+
           echo "Installed .NET SDK: $SDK_VERSION"
 
-
+      # 7. Display SDK information
       - name: Display SDK information
         run: dotnet --info
 
+      # 8. Restore application
       - name: Restore application
         run: dotnet restore "${{ inputs.project_path }}"
 
+      # 9. Build application
       - name: Build application
         run: dotnet build "${{ inputs.project_path }}" --configuration Release --no-restore
 
+      # 10. Run optional tests
       - name: Run tests
         if: inputs.test_project_path != ''
         run: dotnet test "${{ inputs.test_project_path }}" --configuration Release
 
-     
+      # 11. Create custom release notes plugin
       - name: Create release metadata plugin
         shell: bash
         run: |
@@ -135,48 +146,7 @@ jobs:
 
           cat > .github/scripts/release-metadata.js <<'EOF'
           module.exports = {
-            prepare: async (pluginConfig, context) => {
-              const appName = process.env.APP_NAME;
-              const framework = process.env.TARGET_FRAMEWORK;
-              const sdk = process.env.DOTNET_SDK_VERSION;
-
-              context.nextRelease.notes +=
-                "\n\n## Application Information\n\n" +
-                `- **Application:** ${appName}\n` +
-                `- **Target framework:** \`${framework}\`\n` +
-                `- **Installed .NET SDK:** \`${sdk}\`\n`;
-            }
-          };
-          EOF
-
-      
-  
-      - name: Generate release metadata
-        id: metadata
-        shell: bash
-        env:
-          PROJECT_PATH: ${{ inputs.project_path }}
-        run: |
-          APP_NAME=$(basename "$PROJECT_PATH" .csproj)
-          echo "app-name=$APP_NAME" >> "$GITHUB_OUTPUT"
-          echo "Application: $APP_NAME"
-
-      - name: Get installed .NET SDK version
-        id: sdk
-        shell: bash
-        run: |
-          SDK_VERSION=$(dotnet --version)
-          echo "version=$SDK_VERSION" >> "$GITHUB_OUTPUT"
-          echo "Installed .NET SDK: $SDK_VERSION"
-
-      - name: Create release metadata plugin
-        shell: bash
-        run: |
-          mkdir -p .github/scripts
-
-          cat > .github/scripts/release-metadata.js <<'EOF'
-          module.exports = {
-            generateNotes: async (pluginConfig, context) => {
+            generateNotes: async () => {
               const appName = process.env.APP_NAME || "Unknown";
               const framework = process.env.TARGET_FRAMEWORK || "Unknown";
               const sdk = process.env.DOTNET_SDK_VERSION || "Unknown";
@@ -192,14 +162,15 @@ jobs:
           };
           EOF
 
-          test -f .github/scripts/release-metadata.js      
-      
+          test -f .github/scripts/release-metadata.js
+
+          echo "Release metadata plugin created successfully."
+
+      # 12. Generate semantic release
       - name: Generate semantic release
         run: npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APP_NAME: ${{ steps.metadata.outputs.app-name }}
+          APP_NAME: ${{ steps.framework.outputs.app-name }}
           TARGET_FRAMEWORK: ${{ steps.framework.outputs.target-framework }}
           DOTNET_SDK_VERSION: ${{ steps.sdk.outputs.version }}
-
-
