@@ -83,6 +83,23 @@ jobs:
           print(f"SDK version: {sdk}")
           PY
 
+      
+      - name: Generate release metadata
+        id: metadata
+        env:
+          PROJECT_PATH: ${{ inputs.project_path }}
+          TARGET_FRAMEWORK: ${{ steps.framework.outputs.target-framework }}
+          SDK_VERSION: ${{ steps.framework.outputs.sdk-version }}
+        run: |
+          APP_NAME=$(basename "$PROJECT_PATH" .csproj)
+
+          {
+            echo "APP_NAME=$APP_NAME"
+            echo "TARGET_FRAMEWORK=$TARGET_FRAMEWORK"
+            echo "SDK_VERSION=$SDK_VERSION"
+          } >> "$GITHUB_ENV"
+
+
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
         with:
