@@ -150,34 +150,56 @@ jobs:
           EOF
 
       
+  
+      - name: Generate release metadata
+        id: metadata
+        shell: bash
+        env:
+          PROJECT_PATH: ${{ inputs.project_path }}
+        run: |
+          APP_NAME=$(basename "$PROJECT_PATH" .csproj)
+          echo "app-name=$APP_NAME" >> "$GITHUB_OUTPUT"
+          echo "Application: $APP_NAME"
+
+      - name: Get installed .NET SDK version
+        id: sdk
+        shell: bash
+        run: |
+          SDK_VERSION=$(dotnet --version)
+          echo "version=$SDK_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Installed .NET SDK: $SDK_VERSION"
+
       - name: Create release metadata plugin
+        shell: bash
         run: |
           mkdir -p .github/scripts
 
           cat > .github/scripts/release-metadata.js <<'EOF'
           module.exports = {
-            prepare: async (pluginConfig, context) => {
+            generateNotes: async (pluginConfig, context) => {
               const appName = process.env.APP_NAME || "Unknown";
               const framework = process.env.TARGET_FRAMEWORK || "Unknown";
               const sdk = process.env.DOTNET_SDK_VERSION || "Unknown";
 
-              context.nextRelease.notes +=
-                "\n\n## Application Information\n\n" +
-                `- **Application:** ${appName}\n` +
-                `- **Target framework:** \`${framework}\`\n` +
-                `- **Installed .NET SDK:** \`${sdk}\`\n`;
+              return [
+                "## Application Information",
+                "",
+                `- **Application:** ${appName}`,
+                `- **Target framework:** \`${framework}\``,
+                `- **Installed .NET SDK:** \`${sdk}\``
+              ].join("\n");
             }
           };
           EOF
 
-          test -f .github/scripts/release-metadata.js
-
+          test -f .github/scripts/release-metadata.js      
       
       - name: Generate semantic release
         run: npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APP_NAME: ${{ env.APP_NAME }}
+          APP_NAME: ${{ steps.metadata.outputs.app-name }}
           TARGET_FRAMEWORK: ${{ steps.framework.outputs.target-framework }}
           DOTNET_SDK_VERSION: ${{ steps.sdk.outputs.version }}
+
 
