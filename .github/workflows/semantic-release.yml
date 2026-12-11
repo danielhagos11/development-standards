@@ -104,6 +104,15 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: ${{ steps.framework.outputs.sdk-version }}
+      
+      - name: Get installed .NET SDK version
+        id: sdk
+        shell: bash
+        run: |
+          SDK_VERSION=$(dotnet --version)
+          echo "version=$SDK_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Installed .NET SDK: $SDK_VERSION"
+
 
       - name: Display SDK information
         run: dotnet --info
@@ -118,7 +127,57 @@ jobs:
         if: inputs.test_project_path != ''
         run: dotnet test "${{ inputs.test_project_path }}" --configuration Release
 
+     
+      - name: Create release metadata plugin
+        shell: bash
+        run: |
+          mkdir -p .github/scripts
+
+          cat > .github/scripts/release-metadata.js <<'EOF'
+          module.exports = {
+            prepare: async (pluginConfig, context) => {
+              const appName = process.env.APP_NAME;
+              const framework = process.env.TARGET_FRAMEWORK;
+              const sdk = process.env.DOTNET_SDK_VERSION;
+
+              context.nextRelease.notes +=
+                "\n\n## Application Information\n\n" +
+                `- **Application:** ${appName}\n` +
+                `- **Target framework:** \`${framework}\`\n` +
+                `- **Installed .NET SDK:** \`${sdk}\`\n`;
+            }
+          };
+          EOF
+
+      
+      - name: Create release metadata plugin
+        run: |
+          mkdir -p .github/scripts
+
+          cat > .github/scripts/release-metadata.js <<'EOF'
+          module.exports = {
+            prepare: async (pluginConfig, context) => {
+              const appName = process.env.APP_NAME || "Unknown";
+              const framework = process.env.TARGET_FRAMEWORK || "Unknown";
+              const sdk = process.env.DOTNET_SDK_VERSION || "Unknown";
+
+              context.nextRelease.notes +=
+                "\n\n## Application Information\n\n" +
+                `- **Application:** ${appName}\n` +
+                `- **Target framework:** \`${framework}\`\n` +
+                `- **Installed .NET SDK:** \`${sdk}\`\n`;
+            }
+          };
+          EOF
+
+          test -f .github/scripts/release-metadata.js
+
+      
       - name: Generate semantic release
         run: npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_NAME: ${{ env.APP_NAME }}
+          TARGET_FRAMEWORK: ${{ steps.framework.outputs.target-framework }}
+          DOTNET_SDK_VERSION: ${{ steps.sdk.outputs.version }}
+
