@@ -1,7 +1,19 @@
-name: Semantic Release
+
+name: BL Semantic Release
 
 on:
   workflow_call:
+    inputs:
+      project_path:
+        description: Application project file
+        required: true
+        type: string
+
+      test_project_path:
+        description: Optional test project file
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -10,15 +22,11 @@ permissions:
 
 jobs:
   release:
+    name: Build, Test and Publish Release Notes
     runs-on: ubuntu-latest
 
-    permissions:
-      contents: write
-      issues: write
-      pull-requests: write
-
     steps:
-      - name: Checkout consuming repository
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -32,7 +40,68 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Generate release and publish notes
+      - name: Read target framework from csproj
+        id: framework
+        env:
+          PROJECT_PATH: ${{ inputs.project_path }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse(os.environ["PROJECT_PATH"]).getroot()
+          frameworks = []
+
+          for element in root.iter():
+              name = element.tag.split("}")[-1]
+
+              if name == "TargetFramework":
+                  frameworks.append(element.text.strip())
+
+              elif name == "TargetFrameworks":
+                  frameworks.extend(
+                      x.strip() for x in element.text.split(";")
+                  )
+
+          if not frameworks:
+              raise SystemExit("TargetFramework not found in csproj.")
+
+          framework = frameworks[0]
+          match = re.match(r"^net(\d+)\.(\d+)", framework)
+
+          if not match:
+              raise SystemExit(f"Unsupported target framework: {framework}")
+
+          sdk = f"{match.group(1)}.{match.group(2)}.x"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"target-framework={framework}\n")
+              output.write(f"sdk-version={sdk}\n")
+
+          print(f"Target framework: {framework}")
+          print(f"SDK version: {sdk}")
+          PY
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ steps.framework.outputs.sdk-version }}
+
+      - name: Display SDK information
+        run: dotnet --info
+
+      - name: Restore application
+        run: dotnet restore "${{ inputs.project_path }}"
+
+      - name: Build application
+        run: dotnet build "${{ inputs.project_path }}" --configuration Release --no-restore
+
+      - name: Run tests
+        if: inputs.test_project_path != ''
+        run: dotnet test "${{ inputs.test_project_path }}" --configuration Release
+
+      - name: Generate semantic release
         run: npx semantic-release
         env:
-          GITHUB_TOKEN: ${{ secrets.github_token }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
