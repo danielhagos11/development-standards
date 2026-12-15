@@ -1,1 +1,292 @@
 
+name: BL Deployment Notes
+
+on:
+  workflow_call:
+    inputs:
+      project_path:
+        description: Application project file
+        required: true
+        type: string
+
+      environment:
+        description: Deployment environment or notes type
+        required: true
+        type: string
+
+      base_ref:
+        description: Branch to compare against
+        required: false
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  deployment-notes:
+    name: Generate Deployment Notes
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate project
+        shell: bash
+        env:
+          PROJECT_PATH: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! -f "$PROJECT_PATH" ]]; then
+            echo "::error::Project file not found: $PROJECT_PATH"
+            exit 1
+          fi
+
+      - name: Fetch comparison branch
+        shell: bash
+        env:
+          BASE_REF: ${{ inputs.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch origin "$BASE_REF"
+
+      - name: Determine comparison range
+        id: range
+        shell: bash
+        env:
+          BASE_REF: ${{ inputs.base_ref }}
+        run: |
+          set -euo pipefail
+
+          BASE_SHA=$(git merge-base HEAD "origin/$BASE_REF")
+
+          if [[ -z "$BASE_SHA" ]]; then
+            echo "::error::Could not determine comparison base."
+            exit 1
+          fi
+
+          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "Comparing commits from $BASE_SHA to HEAD."
+
+      - name: Read application metadata
+        id: metadata
+        shell: bash
+        env:
+          PROJECT_PATH: ${{ inputs.project_path }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import xml.etree.ElementTree as ET
+
+          path = os.environ["PROJECT_PATH"]
+          root = ET.parse(path).getroot()
+          frameworks = []
+
+          for element in root.iter():
+              name = element.tag.split("}")[-1]
+
+              if name == "TargetFramework" and element.text:
+                  frameworks.append(element.text.strip())
+
+              elif name == "TargetFrameworks" and element.text:
+                  frameworks.extend(
+                      item.strip()
+                      for item in element.text.split(";")
+                      if item.strip()
+                  )
+
+          framework = frameworks[0] if frameworks else "Not specified"
+
+          match = re.match(r"^net(\d+)\.(\d+)", framework)
+          sdk = (
+              f"{match.group(1)}.{match.group(2)}.x"
+              if match else "Not determined"
+          )
+
+          app_name = os.path.splitext(os.path.basename(path))[0]
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"app_name={app_name}\n")
+              output.write(f"framework={framework}\n")
+              output.write(f"sdk={sdk}\n")
+          PY
+
+      - name: Generate deployment notes
+        shell: bash
+        env:
+          BASE_SHA: ${{ steps.range.outputs.base_sha }}
+          APP_NAME: ${{ steps.metadata.outputs.app_name }}
+          FRAMEWORK: ${{ steps.metadata.outputs.framework }}
+          SDK: ${{ steps.metadata.outputs.sdk }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          BASE_REF: ${{ inputs.base_ref }}
+          PROJECT_PATH: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          from collections import defaultdict
+          from datetime import datetime, timezone
+
+          def git(*args):
+              return subprocess.check_output(
+                  ["git", *args], text=True
+              ).strip()
+
+          base = os.environ["BASE_SHA"]
+          head = git("rev-parse", "HEAD")
+          short_sha = head[:7]
+
+          commits = git(
+              "log",
+              "--no-merges",
+              "--format=%H%x09%s",
+              f"{base}..{head}"
+          )
+
+          sections = {
+              "feat": "Features",
+              "feature": "Features",
+              "init": "Initialisation",
+              "fix": "Bug Fixes",
+              "bug": "Bug Fixes",
+              "perf": "Performance Improvements",
+              "security": "Security Improvements",
+              "dependency": "Dependencies",
+              "revert": "Reverts",
+              "style": "Code Style",
+              "test": "Testing",
+              "build": "Build",
+              "design": "Design",
+              "config": "Configuration",
+              "ci": "CI/CD",
+              "docs": "Documentation",
+              "cleanup": "Maintenance",
+              "chore": "Maintenance",
+          }
+
+          grouped = defaultdict(list)
+          other = []
+
+          if commits:
+              for line in commits.splitlines():
+                  sha, subject = line.split("\t", 1)
+                  match = re.match(
+                      r"^([a-zA-Z]+)(?:\([^)]+\))?(!)?:\s*(.+)$",
+                      subject
+                  )
+
+                  if match:
+                      commit_type = match.group(1).lower()
+                      breaking = bool(match.group(2))
+                      description = match.group(3)
+
+                      section = (
+                          "Breaking Changes"
+                          if breaking else
+                          sections.get(commit_type, "Other Changes")
+                      )
+                  else:
+                      description = subject
+                      section = "Other Changes"
+
+                  grouped[section].append(
+                      f"- {description} (`{sha[:7]}`)"
+                  )
+          else:
+              other.append("- No commits found in this comparison range.")
+
+          environment = os.environ["ENVIRONMENT"]
+          app = os.environ["APP_NAME"]
+          framework = os.environ["FRAMEWORK"]
+          sdk = os.environ["SDK"]
+          project = os.environ["PROJECT_PATH"]
+          base_ref = os.environ["BASE_REF"]
+          repository = os.environ["GITHUB_REPOSITORY"]
+          server = os.environ["GITHUB_SERVER_URL"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+
+          lines = [
+              f"# {environment} Deployment Notes",
+              "",
+              f"**Application:** {app}",
+              f"**Environment:** {environment}",
+              f"**Project:** `{project}`",
+              f"**Target framework:** `{framework}`",
+              f"**Suggested .NET SDK:** `{sdk}`",
+              f"**Commit:** [`{short_sha}`]({server}/{repository}/commit/{head})",
+              f"**Comparison:** `{base_ref}` to `{short_sha}`",
+              f"**Generated:** {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+              "",
+              "## Changes",
+              ""
+          ]
+
+          if not commits:
+              lines.extend(other)
+          else:
+              preferred_order = [
+                  "Breaking Changes",
+                  "Features",
+                  "Initialisation",
+                  "Bug Fixes",
+                  "Security Improvements",
+                  "Performance Improvements",
+                  "Dependencies",
+                  "Reverts",
+                  "Testing",
+                  "Build",
+                  "CI/CD",
+                  "Configuration",
+                  "Code Style",
+                  "Design",
+                  "Documentation",
+                  "Maintenance",
+                  "Other Changes",
+              ]
+
+              for section in preferred_order:
+                  if grouped[section]:
+                      lines.extend([
+                          f"### {section}",
+                          "",
+                          *grouped[section],
+                          ""
+                      ])
+
+          lines.extend([
+              "## Deployment information",
+              "",
+              f"- Repository: `{repository}`",
+              f"- Workflow run: [#{run_id}]({server}/{repository}/actions/runs/{run_id})",
+              f"- Full commit: `{head}`",
+              ""
+          ])
+
+          notes = "\n".join(lines)
+
+          with open("deployment-notes.md", "w") as file:
+              file.write(notes)
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(notes)
+
+          print("Deployment notes generated successfully.")
+          PY
+
+      - name: Upload deployment notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-notes-${{ inputs.environment }}
+          path: deployment-notes.md
+          if-no-files-found: error
+          retention-days: 30
+
